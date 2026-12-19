@@ -39,3 +39,10 @@ The reducer outcomes are covered by Java tests. Durable case state, receipt look
 ## Stage 3 — PostgreSQL projection and replay
 
 The Windows `mvn -B -f workflow-service/pom.xml verify` run passed 34 tests and produced the Spring Boot JAR. The five opt-in native and database test cases were skipped on Windows.
+
+| Debian 13 verification | Result |
+| --- | --- |
+| `mvn -B -f workflow-service/pom.xml -Dtest=ProjectionPostgresTest test` with PostgreSQL 17.12 | PASS. Four tests covered transaction rollback after state writes, lost confirmation and reprocessing, physical duplicates and conflicts, rejected decisions, blocked records, invalid checkpoints, and reconstruction in a separate schema. |
+| `bash workflow-service/scripts/smoke-test.sh` against the packaged Java service, six C++ processes and PostgreSQL | PASS. Automatic approval, manual approval, stale rejection, idempotency responses, receipt polling, and historical states matched the expected values. |
+| Application restart against the same database and log | PASS. The history JSON and next offsets were identical before and after restart. |
+| `bash workflow-service/scripts/rebuild-demo.sh` with frozen writes and a separate PostgreSQL database | PASS. The replay reached offsets 1, 0 and 3 on partitions 0, 1 and 2. Cases, history, receipts, conflicts, and checkpoints matched the source at that cut. |
