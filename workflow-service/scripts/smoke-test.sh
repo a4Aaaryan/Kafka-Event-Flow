@@ -62,14 +62,17 @@ PY
 
 auto_case=$(uuid)
 auto_event=$(uuid)
-auto="{\"caseId\":\"$auto_case\",\"actorId\":\"employee-17\",\"amountMinor\":200000,\"currency\":\"INR\",\"description\":\"Travel\"}"
+auto_payload() {
+    printf '{"caseId":"%s","actorId":"employee-17","amountMinor":%s,"currency":"INR","description":"Travel"}' "$auto_case" "$1"
+}
+auto=$(auto_payload 200000)
 post "$base" "$auto_event" "$auto" 202
 grep -Fi "Location: /api/v1/cases/$auto_case/commands/$auto_event" "$work/headers" >/dev/null
 receipt "$auto_case" "$auto_event" APPLIED "" 2
 state "$base/$auto_case" APPROVED 2 200000
 state "$base/$auto_case/state?version=1" SUBMITTED 1 200000
 post "$base" "$auto_event" "$auto" 200
-post "$base" "$auto_event" "${auto/200000/200001}" 409
+post "$base" "$auto_event" "$(auto_payload 200001)" 409
 
 manual_case=$(uuid)
 manual_event=$(uuid)

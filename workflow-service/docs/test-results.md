@@ -46,3 +46,9 @@ The Windows `mvn -B -f workflow-service/pom.xml verify` run passed 34 tests and 
 | `bash workflow-service/scripts/smoke-test.sh` against the packaged Java service, six C++ processes and PostgreSQL | PASS. Automatic approval, manual approval, stale rejection, idempotency responses, receipt polling, and historical states matched the expected values. |
 | Application restart against the same database and log | PASS. The history JSON and next offsets were identical before and after restart. |
 | `bash workflow-service/scripts/rebuild-demo.sh` with frozen writes and a separate PostgreSQL database | PASS. The replay reached offsets 1, 0 and 3 on partitions 0, 1 and 2. Cases, history, receipts, conflicts, and checkpoints matched the source at that cut. |
+
+## Stage 4 — Compose and Kind deployment
+
+Both images built on Docker Engine 26.1.5 in the Debian VM. Docker Compose 2.26.1 validated the combined configuration. The combined stack started with three controllers, three brokers, PostgreSQL 17.12, and one workflow container. Topic-init exited with code 0, PostgreSQL reported healthy, and the REST smoke test passed. The only published service port was `127.0.0.1:8080` for the workflow.
+
+Kind 0.31.0 with Kubernetes 1.35.0 passed the deployment and recovery demo. All eight service pods became ready, the topic Job completed, and all seven PVCs were bound. The REST smoke test passed through a loopback port-forward. Replacing the workflow pod preserved the case's complete history. Deleting `broker-2` moved partition 2 from broker 3 to broker 1. The approval command projected as version 3 and the replacement pod reused `data-broker-2`. The upstream controller later returned preferred leadership to broker 3. A follow-up `elog-admin wait-ready --full-isr` and a broker log check confirmed all replicas had caught up on every partition.

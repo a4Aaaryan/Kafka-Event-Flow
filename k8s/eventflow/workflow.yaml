@@ -1,0 +1,73 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: workflow
+spec:
+  selector:
+    app: eventflow-workflow
+  ports:
+    - name: http
+      port: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workflow
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: eventflow-workflow
+  template:
+    metadata:
+      labels:
+        app: eventflow-workflow
+    spec:
+      terminationGracePeriodSeconds: 35
+      containers:
+        - name: workflow
+          image: eventflow-workflow:0.1.0
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+          envFrom:
+            - configMapRef:
+                name: eventflow-config
+          env:
+            - name: SERVER_ADDRESS
+              value: 0.0.0.0
+            - name: EVENTFLOW_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: eventflow-postgres
+                  key: password
+          ports:
+            - name: http
+              containerPort: 8080
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 3
+            failureThreshold: 40
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 4
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi

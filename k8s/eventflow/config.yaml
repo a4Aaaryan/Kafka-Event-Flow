@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: eventflow-config
+data:
+  CLUSTER_DOMAIN: cluster.local
+  EVENTFLOW_CONTROLLERS: controller-0.controllers.eventflow.svc.cluster.local:7001,controller-1.controllers.eventflow.svc.cluster.local:7001,controller-2.controllers.eventflow.svc.cluster.local:7001
+  EVENTFLOW_DB_URL: jdbc:postgresql://postgres:5432/eventflow
+  EVENTFLOW_DB_USER: eventflow
+  POSTGRES_DB: eventflow

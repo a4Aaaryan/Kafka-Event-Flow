@@ -134,3 +134,23 @@ bash workflow-service/scripts/rebuild-demo.sh ./build/elog-admin \
 The script captures committed high watermarks, waits for the new database to reach those offsets, and compares cases, history, receipts, and conflicts at that cut. It leaves the rebuilt database available for inspection. Resume writes on the source after the comparison. Keep each SQL volume paired with its original log volume. The native topic has no incarnation ID, so startup offset checks cannot detect every log recreation. Recovery requires all retained commands from offset zero, and the upstream log currently grows without a retention limit.
 
 Stop the application with Ctrl+C, then run `./build/elog-cluster stop` when you are done.
+
+## Run with Docker Compose
+
+Run these commands from the repository root with Docker and the Compose v2 plugin. The overlay adds PostgreSQL, topic initialization, and the workflow service to the upstream six-node cluster.
+
+```sh
+read -rs EVENTFLOW_DB_PASSWORD
+export EVENTFLOW_DB_PASSWORD
+compose() { docker compose -p eventflow -f docker/docker-compose.yml -f docker/docker-compose.eventflow.yml "$@"; }
+docker build -f docker/Dockerfile -t elog:latest .
+compose build workflow
+compose up -d --no-build
+compose ps -a
+```
+
+Once `curl -f http://127.0.0.1:8080/actuator/health/readiness` succeeds, run `bash workflow-service/scripts/smoke-test.sh`. The published port is loopback HTTP 8080. The broker, controller, and PostgreSQL services are on the Compose network. The named volumes persist event logs and SQL data across container restarts. Topic-init waits for the brokers, creates the dedicated topic, and verifies full ISR.
+
+Use `compose logs topic-init workflow postgres` to trace startup failures. `compose down` stops the local services and keeps their volumes. Adding `-v` destroys both the event log and the database.
+
+For Kubernetes, use the [Kind setup and recovery demo](../k8s/eventflow/README.md).

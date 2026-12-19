@@ -1,0 +1,34 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: eventflow-topic-init
+spec:
+  activeDeadlineSeconds: 120
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: topic-init
+          image: eventflow-elog:0.1.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: EVENTFLOW_CONTROLLERS
+              valueFrom:
+                configMapKeyRef:
+                  name: eventflow-config
+                  key: EVENTFLOW_CONTROLLERS
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              admin() { elog-admin --controllers="$EVENTFLOW_CONTROLLERS" "$@"; }
+              admin wait-ready --brokers=3 --timeout-ms=30000
+              admin create-topic eventflow-expenses-v1 --partitions=3 --rf=3 --min-isr=2 --if-not-exists
+              admin wait-ready --brokers=3 --topic=eventflow-expenses-v1 --full-isr --timeout-ms=30000
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi

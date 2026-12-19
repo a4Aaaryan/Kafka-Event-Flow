@@ -1,0 +1,51 @@
+services:
+  postgres:
+    image: postgres:17.12-bookworm
+    environment:
+      POSTGRES_DB: eventflow
+      POSTGRES_USER: eventflow
+      POSTGRES_PASSWORD: ${EVENTFLOW_DB_PASSWORD:?Set EVENTFLOW_DB_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - eventflow-postgres:/var/lib/postgresql/data
+
+  topic-init:
+    image: elog:latest
+    pull_policy: never
+    depends_on: [controller1, controller2, controller3, broker1, broker2, broker3]
+    environment:
+      EVENTFLOW_CONTROLLERS: controller1:7001,controller2:7001,controller3:7001
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        admin() { elog-admin --controllers="$$EVENTFLOW_CONTROLLERS" "$$@"; }
+        admin wait-ready --brokers=3 --timeout-ms=30000
+        admin create-topic eventflow-expenses-v1 --partitions=3 --rf=3 --min-isr=2 --if-not-exists
+        admin wait-ready --brokers=3 --topic=eventflow-expenses-v1 --full-isr --timeout-ms=30000
+
+  workflow:
+    image: eventflow-workflow:0.1.0
+    build:
+      context: ..
+      dockerfile: workflow-service/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      topic-init:
+        condition: service_completed_successfully
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      EVENTFLOW_CONTROLLERS: controller1:7001,controller2:7001,controller3:7001
+      EVENTFLOW_DB_URL: jdbc:postgresql://postgres:5432/eventflow
+      EVENTFLOW_DB_USER: eventflow
+      EVENTFLOW_DB_PASSWORD: ${EVENTFLOW_DB_PASSWORD:?Set EVENTFLOW_DB_PASSWORD}
+    ports:
+      - "127.0.0.1:8080:8080"
+    stop_grace_period: 35s
+
+volumes:
+  eventflow-postgres:

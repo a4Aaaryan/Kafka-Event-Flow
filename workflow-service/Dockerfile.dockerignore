@@ -1,0 +1,8 @@
+*
+!proto/
+!proto/elog.proto
+!workflow-service/
+!workflow-service/pom.xml
+!workflow-service/src/
+!workflow-service/src/main/
+!workflow-service/src/main/**

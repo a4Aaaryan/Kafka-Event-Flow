@@ -1,0 +1,93 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: controllers
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: eventflow-controller
+  ports:
+    - name: grpc
+      port: 7001
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: controller
+spec:
+  serviceName: controllers
+  podManagementPolicy: Parallel
+  replicas: 3
+  selector:
+    matchLabels:
+      app: eventflow-controller
+  template:
+    metadata:
+      labels:
+        app: eventflow-controller
+    spec:
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: controller
+          image: eventflow-elog:0.1.0
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              ordinal=${POD_NAME##*-}
+              case "$ordinal" in
+                0|1|2) id=$((ordinal + 1)) ;;
+                *) echo "Unexpected controller ordinal: $ordinal" >&2; exit 1 ;;
+              esac
+              domain="$POD_NAMESPACE.svc.$CLUSTER_DOMAIN"
+              peers="1=controller-0.controllers.$domain:7001,2=controller-1.controllers.$domain:7001,3=controller-2.controllers.$domain:7001"
+              exec elog-controller "--id=$id" "--peers=$peers" --listen=0.0.0.0:7001 --data=/data
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: CLUSTER_DOMAIN
+              valueFrom:
+                configMapKeyRef:
+                  name: eventflow-config
+                  key: CLUSTER_DOMAIN
+          ports:
+            - name: grpc
+              containerPort: 7001
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          startupProbe:
+            tcpSocket:
+              port: grpc
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            tcpSocket:
+              port: grpc
+            periodSeconds: 3
+          livenessProbe:
+            tcpSocket:
+              port: grpc
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi
