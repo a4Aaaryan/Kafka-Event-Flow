@@ -4,7 +4,7 @@
 
 Accepted for the workflow extension.
 
-The original team owns the C++17 broker, storage, replication, and Raft controller implementation. EventFlow is a separate Java 21 service. Spring Boot provides HTTP validation and lifecycle management and will provide JDBC transactions for the read model. The C++ code continues to own durability and consensus. Both sides use the existing `proto/elog.proto`; Maven generates the Java bindings from that file.
+The original team owns the C++17 broker, storage, replication, and Raft controller implementation. EventFlow is a separate Java 21 service. Spring Boot provides HTTP validation and lifecycle management and will provide JDBC transactions for the read model. The C++ code continues to own durability and consensus. Maven generates the Java bindings from the shared `proto/elog.proto` file.
 
 The command log is the source of truth. An HTTP write appends one immutable command to the case's partition with `acks=-1`. A 202 response confirms a committed append. The command receipt will report the workflow outcome after projection. The reducer uses the policy version and timestamps in the command to derive the same state and history on replay.
 

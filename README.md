@@ -11,6 +11,8 @@ DS course project #28 · Rajai Tarun Kanaiyalal (2025201034), Shubham Kumar Sunn
 
 **Report:** [REPORT.md](REPORT.md) · **Slides:** [presentation.pptx](presentation.pptx) ([PDF](presentation.pdf))
 
+**EventFlow extension:** [Java expense workflow service](workflow-service/README.md), contributed separately by [a4Aaaryan](https://github.com/a4Aaaryan).
+
 ## Highlights
 
 * **Replication with a commit watermark.** Followers pull from the leader. The high watermark is the slowest

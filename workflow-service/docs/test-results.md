@@ -17,3 +17,7 @@ At baseline, Java, Maven, Docker Compose, kubectl, and Kind were absent from PAT
 ## Stage 1 — Java protocol adapter
 
 On Windows with Microsoft OpenJDK 21.0.13.1 and Maven 3.9.12, `mvn -B -f workflow-service/pom.xml verify` passed 12 adapter and decoder tests. The native-cluster test is opt-in and was skipped in this Windows run. The decoder fixture was generated from upstream `src/storage/record.cc` and `src/common/crc32.cc` with MSVC.
+
+## Stage 2 — workflow reducer and REST writes
+
+On the same Windows toolchain, `mvn -B -f workflow-service/pom.xml verify` built the executable Spring Boot JAR and passed 32 tests. The opt-in native-cluster test was skipped in this Windows run. The new tests cover threshold and money boundaries, exact history snapshots, approval and rejection, stale decisions, strict command envelopes, HTTP validation, oversized chunked bodies, committed-append responses, and retry identity.

@@ -1,0 +1,30 @@
+server:
+  address: 127.0.0.1
+  error:
+    include-message: never
+    include-stacktrace: never
+
+spring:
+  jackson:
+    mapper:
+      allow-coercion-of-scalars: false
+    parser:
+      strict-duplicate-detection: true
+    deserialization:
+      accept-float-as-int: false
+      fail-on-numbers-for-enums: true
+      fail-on-trailing-tokens: true
+      fail-on-unknown-properties: true
+
+eventflow:
+  controllers: ${EVENTFLOW_CONTROLLERS:}
+
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
+  endpoints:
+    web:
+      exposure:
+        include: health
