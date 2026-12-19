@@ -13,3 +13,7 @@ Upstream `main` was clean at `875502c9841ed0af203489b1d1e1aff13f58e883`, exactly
 | CMake, CTest, leader failure and cluster restart | Ubuntu 24.04, upstream CI at the exact baseline SHA | PASS. [Upstream CI run and steps](https://github.com/ShubhamKumarSunny/Kafka-Inspired-Distributed-Event-Log/actions/runs/47266683221). |
 
 At baseline, Java, Maven, Docker Compose, kubectl, and Kind were absent from PATH. Windows reported that WSL was not installed. Maven 3.9.12 and JDK 21 were selected for workspace-local Java verification.
+
+## Stage 1 — Java protocol adapter
+
+On Windows with Microsoft OpenJDK 21.0.13.1 and Maven 3.9.12, `mvn -B -f workflow-service/pom.xml verify` passed 12 adapter and decoder tests. The native-cluster test is opt-in and was skipped in this Windows run. The decoder fixture was generated from upstream `src/storage/record.cc` and `src/common/crc32.cc` with MSVC.
