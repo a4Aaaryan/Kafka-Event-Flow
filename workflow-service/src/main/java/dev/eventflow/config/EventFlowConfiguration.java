@@ -5,6 +5,7 @@ import dev.eventflow.elog.ElogProducer;
 import dev.eventflow.elog.Endpoint;
 import dev.eventflow.workflow.CommandCodec;
 import org.springframework.boot.autoconfigure.jackson.Jackson2ObjectMapperBuilderCustomizer;
+import org.springframework.boot.autoconfigure.flyway.FlywayMigrationStrategy;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -32,6 +33,12 @@ public class EventFlowConfiguration {
     @Bean
     Clock clock() {
         return Clock.systemUTC();
+    }
+
+    @Bean
+    FlywayMigrationStrategy backgroundMigration() {
+        // The projector retries migration before exposing readiness.
+        return flyway -> {};
     }
 
     @Bean

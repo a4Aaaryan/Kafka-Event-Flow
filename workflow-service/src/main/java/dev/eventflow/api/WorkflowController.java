@@ -2,6 +2,8 @@ package dev.eventflow.api;
 
 import dev.eventflow.elog.ElogException;
 import dev.eventflow.elog.ElogProducer;
+import dev.eventflow.projection.ProjectionStore;
+import dev.eventflow.projection.ProjectionWorker;
 import dev.eventflow.workflow.CommandCodec;
 import dev.eventflow.workflow.ExpenseCommand;
 import jakarta.validation.Valid;
@@ -14,10 +16,12 @@ import jakarta.validation.constraints.Size;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.net.URI;
@@ -32,15 +36,20 @@ public class WorkflowController {
     private final ElogProducer producer;
     private final CommandCodec codec;
     private final Clock clock;
+    private final ProjectionStore projection;
+    private final ProjectionWorker worker;
 
-    public WorkflowController(ElogProducer producer, CommandCodec codec, Clock clock) {
+    public WorkflowController(ElogProducer producer, CommandCodec codec, Clock clock,
+                              ProjectionStore projection, ProjectionWorker worker) {
         this.producer = producer;
         this.codec = codec;
         this.clock = clock;
+        this.projection = projection;
+        this.worker = worker;
     }
 
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
-    ResponseEntity<Accepted> submit(@RequestHeader("Idempotency-Key") String idempotencyKey,
+    ResponseEntity<?> submit(@RequestHeader("Idempotency-Key") String idempotencyKey,
                                     @Valid @RequestBody SubmissionRequest body) {
         var command = new ExpenseCommand(SCHEMA_VERSION, requestId(idempotencyKey), requestId(body.caseId()),
                 Type.EXPENSE_SUBMITTED, POLICY_VERSION, 0, body.actorId(), clock.instant(),
@@ -49,7 +58,7 @@ public class WorkflowController {
     }
 
     @PostMapping(value = "/{caseId}/decisions", consumes = MediaType.APPLICATION_JSON_VALUE)
-    ResponseEntity<Accepted> decide(@PathVariable String caseId, @RequestHeader("Idempotency-Key") String idempotencyKey,
+    ResponseEntity<?> decide(@PathVariable String caseId, @RequestHeader("Idempotency-Key") String idempotencyKey,
                                     @Valid @RequestBody DecisionRequest body) {
         Type type = body.decision() == DecisionChoice.APPROVE ? Type.APPROVAL_REQUESTED : Type.REJECTION_REQUESTED;
         var command = new ExpenseCommand(SCHEMA_VERSION, requestId(idempotencyKey), requestId(caseId), type,
@@ -57,9 +66,45 @@ public class WorkflowController {
         return append(command);
     }
 
-    private ResponseEntity<Accepted> append(ExpenseCommand command) {
+    @GetMapping("/{caseId}")
+    ResponseEntity<?> current(@PathVariable String caseId) {
+        requireProjection();
+        return ResponseEntity.of(projection.current(requestId(caseId)));
+    }
+
+    @GetMapping("/{caseId}/commands/{eventId}")
+    ResponseEntity<?> receipt(@PathVariable String caseId, @PathVariable String eventId) {
+        requireProjection();
+        return ResponseEntity.of(projection.receipt(requestId(caseId), requestId(eventId)));
+    }
+
+    @GetMapping("/{caseId}/history")
+    ResponseEntity<?> history(@PathVariable String caseId) {
+        requireProjection();
+        var entries = projection.history(requestId(caseId));
+        return entries.isEmpty() ? ResponseEntity.notFound().build() : ResponseEntity.ok(entries);
+    }
+
+    @GetMapping("/{caseId}/state")
+    ResponseEntity<?> state(@PathVariable String caseId, @RequestParam int version) {
+        if (version <= 0) {
+            throw new WorkflowHttpAdvice.InvalidInput();
+        }
+        requireProjection();
+        return ResponseEntity.of(projection.state(requestId(caseId), version));
+    }
+
+    private ResponseEntity<?> append(ExpenseCommand command) {
         if (!command.hasValidBusinessInput()) {
             throw new WorkflowHttpAdvice.InvalidInput();
+        }
+        requireProjection();
+        var existing = projection.receipt(command.caseId(), command.eventId());
+        if (existing.isPresent()) {
+            if (!existing.get().semanticHash().equals(codec.semanticHash(command))) {
+                throw new WorkflowHttpAdvice.IdempotencyConflict(command.caseId(), command.eventId());
+            }
+            return ResponseEntity.ok(existing.get());
         }
         try {
             producer.publish(command.caseId(), codec.encode(command));
@@ -69,6 +114,12 @@ public class WorkflowController {
         String receiptUrl = "/api/v1/cases/" + command.caseId() + "/commands/" + command.eventId();
         return ResponseEntity.accepted().location(URI.create(receiptUrl))
                 .body(new Accepted(command.caseId(), command.eventId(), receiptUrl));
+    }
+
+    private void requireProjection() {
+        if (!worker.isReady()) {
+            throw new WorkflowHttpAdvice.ProjectionUnavailable();
+        }
     }
 
     private static UUID requestId(String value) {

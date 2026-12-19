@@ -32,6 +32,10 @@ On the Debian VM with OpenJDK 21.0.13.1 and Maven 3.9.12, `EVENTFLOW_NATIVE_BUIL
 
 On the same Windows toolchain, `mvn -B -f workflow-service/pom.xml verify` built the executable Spring Boot JAR and passed 32 tests. The opt-in native-cluster test was skipped in this Windows run. The new tests cover threshold and money boundaries, exact history snapshots, approval and rejection, stale decisions, strict command envelopes, HTTP validation, oversized chunked bodies, committed-append responses, and retry identity.
 
-The [HTTP smoke flow](../README.md#run-the-append-api) passed against the six-process C++ cluster on Debian. The JAR reported both health probes as UP. Both expense submits and the manager approval returned HTTP 202 with their own receipt URLs. Native `elog-admin dump` found exactly three matching command envelopes. The small expense was at partition 1 offset 0. The large expense and its approval were at partition 2 offsets 0 and 1. A separate chunked request over 16 KiB returned 413.
+The [HTTP smoke flow](../README.md#run-the-workflow-service) passed against the six-process C++ cluster on Debian. The JAR reported both health probes as UP. Both expense submits and the manager approval returned HTTP 202 with their own receipt URLs. Native `elog-admin dump` found exactly three matching command envelopes. The small expense was at partition 1 offset 0. The large expense and its approval were at partition 2 offsets 0 and 1. A separate chunked request over 16 KiB returned 413.
 
 The reducer outcomes are covered by Java tests. Durable case state, receipt lookups, history reads, and replay are the Stage 3 acceptance gate.
+
+## Stage 3 — PostgreSQL projection and replay
+
+The Windows `mvn -B -f workflow-service/pom.xml verify` run passed 34 tests and produced the Spring Boot JAR. The five opt-in native and database test cases were skipped on Windows.

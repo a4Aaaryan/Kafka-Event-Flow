@@ -5,6 +5,7 @@ import dev.eventflow.elog.ElogException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.MethodParameter;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpInputMessage;
 import org.springframework.http.HttpStatus;
@@ -13,9 +14,11 @@ import org.springframework.http.converter.HttpMessageConverter;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingRequestHeaderException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.servlet.mvc.method.annotation.RequestBodyAdviceAdapter;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -58,6 +61,7 @@ class WorkflowHttpAdvice extends RequestBodyAdviceAdapter {
     }
 
     @ExceptionHandler({MethodArgumentNotValidException.class, MissingRequestHeaderException.class,
+            MissingServletRequestParameterException.class, MethodArgumentTypeMismatchException.class,
             HttpMessageNotReadableException.class, InvalidInput.class})
     ResponseEntity<ApiError> invalidInput() {
         return ResponseEntity.badRequest()
@@ -68,6 +72,19 @@ class WorkflowHttpAdvice extends RequestBodyAdviceAdapter {
     ResponseEntity<ApiError> tooLarge() {
         return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
                 .body(new ApiError("REQUEST_TOO_LARGE", "Request body exceeds 16384 bytes", null, null));
+    }
+
+    @ExceptionHandler({ProjectionUnavailable.class, DataAccessException.class})
+    ResponseEntity<ApiError> projectionUnavailable() {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(new ApiError("PROJECTION_UNAVAILABLE", "The projection is temporarily unavailable", null, null));
+    }
+
+    @ExceptionHandler(IdempotencyConflict.class)
+    ResponseEntity<ApiError> conflict(IdempotencyConflict failure) {
+        return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(new ApiError("IDEMPOTENCY_CONFLICT", "The event ID already identifies a different command",
+                        failure.caseId, failure.eventId));
     }
 
     @ExceptionHandler(AppendFailure.class)
@@ -93,6 +110,18 @@ class WorkflowHttpAdvice extends RequestBodyAdviceAdapter {
     record ApiError(String code, String message, UUID caseId, UUID eventId) {}
 
     static final class InvalidInput extends RuntimeException {}
+
+    static final class ProjectionUnavailable extends RuntimeException {}
+
+    static final class IdempotencyConflict extends RuntimeException {
+        private final UUID caseId;
+        private final UUID eventId;
+
+        IdempotencyConflict(UUID caseId, UUID eventId) {
+            this.caseId = caseId;
+            this.eventId = eventId;
+        }
+    }
 
     private static final class BodyTooLarge extends RuntimeException {}
 

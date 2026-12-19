@@ -1,10 +1,20 @@
 server:
   address: 127.0.0.1
+  shutdown: graceful
   error:
     include-message: never
     include-stacktrace: never
 
 spring:
+  datasource:
+    url: ${EVENTFLOW_DB_URL}
+    username: ${EVENTFLOW_DB_USER}
+    password: ${EVENTFLOW_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 5
+      connection-timeout: 2500
+      initialization-fail-timeout: -1
+      connection-init-sql: SET statement_timeout = '5s'
   jackson:
     mapper:
       allow-coercion-of-scalars: false
@@ -24,6 +34,9 @@ management:
     health:
       probes:
         enabled: true
+      group:
+        readiness:
+          include: readinessState,db,projection
   endpoints:
     web:
       exposure:

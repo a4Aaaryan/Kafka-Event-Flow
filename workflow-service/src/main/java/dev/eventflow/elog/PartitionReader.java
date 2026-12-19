@@ -16,6 +16,7 @@ import static dev.eventflow.elog.ElogException.Kind.PERMANENT;
 import static dev.eventflow.elog.ElogException.Kind.UNAVAILABLE;
 
 public final class PartitionReader {
+    public static final String TOPIC = TopicMetadata.TOPIC;
     private static final int MAX_FETCH_BYTES = 256 * 1024;
     private static final int MAX_WAIT_MS = 100;
 

@@ -12,7 +12,10 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.type.LogicalType;
 
 import java.time.Instant;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.format.DateTimeParseException;
+import java.util.HexFormat;
 import java.util.UUID;
 
 import static dev.eventflow.workflow.ExpenseCommand.POLICY_VERSION;
@@ -26,6 +29,7 @@ public final class CommandCodec {
             .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
             .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
             .build();
+    private final ObjectMapper canonical = JsonMapper.builder().enable(MapperFeature.SORT_PROPERTIES_ALPHABETICALLY).build();
 
     public CommandCodec() {
         rejectNontextScalars(json);
@@ -46,6 +50,15 @@ public final class CommandCodec {
             return json.writeValueAsBytes(envelope);
         } catch (JsonProcessingException ex) {
             throw new IllegalStateException("Could not serialize workflow command", ex);
+        }
+    }
+
+    public String semanticHash(ExpenseCommand command) {
+        try {
+            byte[] fields = canonical.writeValueAsBytes(command.semanticInput());
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(fields));
+        } catch (JsonProcessingException | NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("Could not fingerprint workflow command", ex);
         }
     }
 

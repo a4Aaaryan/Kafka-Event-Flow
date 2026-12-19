@@ -37,9 +37,9 @@ A publish has a 10-second total budget, including time waiting for the producer 
 
 The reader returns contiguous records below the committed high watermark. Its errors identify the partition and offset when available. The caller owns the next offset and can schedule different partitions independently.
 
-## Run the append API
+## Run the workflow service
 
-Build the original C++ binaries first. The following commands use the upstream local process harness and its default ports. Keep the cluster local.
+Build the original C++ binaries first. Prepare an empty PostgreSQL 17 database with a role that can run Flyway migrations and write the projection tables. The following commands use the upstream local process harness and its default ports. Keep the cluster and database local.
 
 ```sh
 ./build/elog-cluster start
@@ -48,6 +48,10 @@ export EVENTFLOW_CONTROLLERS=127.0.0.1:7001,127.0.0.1:7002,127.0.0.1:7003
   create-topic eventflow-expenses-v1 --partitions=3 --rf=3 --min-isr=2 --if-not-exists
 ./build/elog-admin --controllers="$EVENTFLOW_CONTROLLERS" \
   wait-ready --brokers=3 --topic=eventflow-expenses-v1 --full-isr --timeout-ms=30000
+export EVENTFLOW_DB_URL=jdbc:postgresql://127.0.0.1:5432/eventflow
+export EVENTFLOW_DB_USER=eventflow
+read -rs EVENTFLOW_DB_PASSWORD
+export EVENTFLOW_DB_PASSWORD
 java -jar workflow-service/target/workflow-service-0.1.0.jar
 ```
 
@@ -87,9 +91,9 @@ curl -isS -X POST "$base/$manual/decisions" \
 
 For the small expense the reducer yields `SUBMITTED` at version 1 and `APPROVED` at version 2. For the large expense version 2 is `PENDING_APPROVAL`, and the manager approval yields version 3 `APPROVED`. Rejection yields version 3 `REJECTED`. The inclusive automatic approval threshold is 500,000 paise. Accepted amounts range from 1 to 100,000,000 paise. Actor IDs are demo identifiers.
 
-The API limits request bodies to 16 KiB and validates IDs, fields, and money before calling the broker. It returns 400 for malformed commands, 413 for oversized bodies, and 503 when the broker is unavailable or delivery is uncertain. After `DELIVERY_UNCERTAIN`, reuse the case ID, idempotency key, and semantic inputs. Each HTTP 202 represents a committed command append. This stage records commands in the broker and exercises the reducer in tests. Use `elog-admin dump eventflow-expenses-v1` with the configured controllers to inspect the appended JSON.
+The API limits request bodies to 16 KiB and validates IDs, fields, and money before calling the broker. It returns 400 for malformed commands, 413 for oversized bodies, and 503 when a dependency is unavailable or delivery is uncertain. After `DELIVERY_UNCERTAIN`, reuse the case ID, idempotency key, and semantic inputs. HTTP 202 confirms a committed command append. Poll the receipt for the reducer's outcome. A 404 receipt means the projector has yet to observe the event ID.
 
-### Read and receipt contract for the SQL projection stage
+### Read and receipt APIs
 
 | Endpoint | Response after projection |
 | --- | --- |
@@ -98,6 +102,35 @@ The API limits request bodies to 16 KiB and validates IDs, fields, and money bef
 | `GET /api/v1/cases/{caseId}/history` | Accepted transitions in version order |
 | `GET /api/v1/cases/{caseId}/state?version=N` | Exact state snapshot for an accepted version or 404 |
 
-The SQL stage will implement these reads and look up previously projected idempotency keys on POST. Reusing a projected key with the same semantic input will return its existing receipt with HTTP 200. A known conflicting reuse will return 409. The reducer will resolve concurrent conflicts in committed log order during projection.
+Reusing a projected key with the same semantic input returns its existing receipt with HTTP 200. Known conflicting reuse returns 409. During projection, the first committed occurrence wins. A later conflicting record advances the checkpoint and creates a SQL conflict audit row.
 
-`/actuator/health/liveness` and `/actuator/health/readiness` report the Spring application lifecycle in this stage. Projection initialization and partition health will join readiness when the worker is added. Stop the application with Ctrl+C, then run `./build/elog-cluster stop` when you are done.
+`/actuator/health/liveness` reports the application lifecycle. Readiness includes the database, checkpoint initialization, and structurally blocked partitions. The worker retries transient broker and database failures with bounded backoff. A structurally corrupt record blocks its partition at the last valid checkpoint. Other partitions can keep projecting while the API returns 503.
+
+Run the end-to-end smoke test against a ready service with Bash, Python 3 and curl.
+
+```sh
+bash workflow-service/scripts/smoke-test.sh http://127.0.0.1:8080
+```
+
+### PostgreSQL tests and rebuild
+
+Use a disposable PostgreSQL service or service container for the integration tests. Supply an empty test database with a role authorized to create schemas. The tests create disposable schemas and remove them when they finish.
+
+```sh
+export EVENTFLOW_TEST_JDBC_URL=jdbc:postgresql://127.0.0.1:5432/eventflow_test
+export EVENTFLOW_TEST_DB_USER="$EVENTFLOW_DB_USER"
+export EVENTFLOW_TEST_DB_PASSWORD="$EVENTFLOW_DB_PASSWORD"
+mvn -B -f workflow-service/pom.xml -Dtest=ProjectionPostgresTest test
+```
+
+To rebuild, freeze writes and wait for the source projection to reach all committed high watermarks. Stop the source application and keep the C++ cluster running. The replay script uses a separate database and application instance. The PostgreSQL role needs permission to create the replay database. Provide Bash, `createdb`, `psql`, and curl.
+
+```sh
+export PGHOST=127.0.0.1 PGPORT=5432 PGUSER="$EVENTFLOW_DB_USER" PGPASSWORD="$EVENTFLOW_DB_PASSWORD"
+bash workflow-service/scripts/rebuild-demo.sh ./build/elog-admin \
+  workflow-service/target/workflow-service-0.1.0.jar eventflow
+```
+
+The script captures committed high watermarks, waits for the new database to reach those offsets, and compares cases, history, receipts, and conflicts at that cut. It leaves the rebuilt database available for inspection. Resume writes on the source after the comparison. Keep each SQL volume paired with its original log volume. The native topic has no incarnation ID, so startup offset checks cannot detect every log recreation. Recovery requires all retained commands from offset zero, and the upstream log currently grows without a retention limit.
+
+Stop the application with Ctrl+C, then run `./build/elog-cluster stop` when you are done.

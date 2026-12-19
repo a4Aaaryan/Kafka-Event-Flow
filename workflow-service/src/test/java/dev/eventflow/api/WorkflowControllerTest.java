@@ -3,6 +3,8 @@ package dev.eventflow.api;
 import dev.eventflow.config.EventFlowConfiguration;
 import dev.eventflow.elog.ElogException;
 import dev.eventflow.elog.ElogProducer;
+import dev.eventflow.projection.ProjectionStore;
+import dev.eventflow.projection.ProjectionWorker;
 import dev.eventflow.workflow.CommandCodec;
 import dev.eventflow.workflow.ExpenseCommand;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,6 +23,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -28,6 +31,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @WebMvcTest(controllers = WorkflowController.class, properties = "eventflow.controllers=127.0.0.1:7001")
@@ -52,10 +56,15 @@ class WorkflowControllerTest {
     ElogProducer producer;
     @MockitoBean
     Clock clock;
+    @MockitoBean
+    ProjectionStore projection;
+    @MockitoBean
+    ProjectionWorker worker;
 
     @BeforeEach
     void setup() {
         when(clock.instant()).thenReturn(NOW);
+        when(worker.isReady()).thenReturn(true);
         when(producer.publish(any(), any())).thenReturn(new ElogProducer.Acknowledgement(1, 0, 1));
     }
 
@@ -184,6 +193,37 @@ class WorkflowControllerTest {
         mvc.perform(post(BASE).contentType(MediaType.APPLICATION_JSON).header("Idempotency-Key", EVENT).content(SUBMISSION))
                 .andExpect(status().isInternalServerError()).andExpect(jsonPath("$.code").value("APPEND_FAILED"))
                 .andExpect(result -> assertThat(result.getResponse().getContentAsString()).doesNotContain("endpoint"));
+    }
+
+    @Test
+    void returnsExistingReceiptOrConflictWithoutAppending() throws Exception {
+        UUID eventId = UUID.fromString(EVENT);
+        var command = new ExpenseCommand(1, eventId, CASE_ID, ExpenseCommand.Type.EXPENSE_SUBMITTED,
+                "expense-v1", 0, "employee-17", NOW.minusSeconds(5),
+                new ExpenseCommand.Submission(200000, "INR", "Travel"));
+        when(projection.receipt(CASE_ID, eventId)).thenReturn(Optional.of(new ProjectionStore.Receipt(
+                CASE_ID, eventId, codec.semanticHash(command), ProjectionStore.ReceiptOutcome.APPLIED,
+                null, 2, "eventflow-expenses-v1", 1, 7, NOW.minusSeconds(5))));
+
+        mvc.perform(post(BASE).contentType(MediaType.APPLICATION_JSON).header("Idempotency-Key", EVENT).content(SUBMISSION))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.offset").value(7))
+                .andExpect(jsonPath("$.semanticHash").doesNotExist());
+        mvc.perform(post(BASE).contentType(MediaType.APPLICATION_JSON).header("Idempotency-Key", EVENT)
+                        .content(SUBMISSION.replace("200000", "200001")))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+        mvc.perform(get(RECEIPT)).andExpect(status().isOk()).andExpect(jsonPath("$.resultingVersion").value(2));
+        verifyNoInteractions(producer);
+    }
+
+    @Test
+    void blocksReadsAndAppendsUntilProjectionIsReady() throws Exception {
+        mvc.perform(get(BASE + "/" + CASE)).andExpect(status().isNotFound());
+        when(worker.isReady()).thenReturn(false);
+        mvc.perform(get(RECEIPT)).andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("PROJECTION_UNAVAILABLE"));
+        mvc.perform(post(BASE).contentType(MediaType.APPLICATION_JSON).header("Idempotency-Key", EVENT).content(SUBMISSION))
+                .andExpect(status().isServiceUnavailable());
+        verifyNoInteractions(producer);
     }
 
     private ExpenseCommand capturedCommand() {
