@@ -14,10 +14,24 @@ Upstream `main` was clean at `875502c9841ed0af203489b1d1e1aff13f58e883`, exactly
 
 At baseline, Java, Maven, Docker Compose, kubectl, and Kind were absent from PATH. Windows reported that WSL was not installed. Maven 3.9.12 and JDK 21 were selected for workspace-local Java verification.
 
+A temporary Debian 13 VM also built the original native sources with GCC 14.2, CMake 3.31.6, and Ninja. Debian's RE2 pkg-config discovery stalled, so the verification build used a VM-local CMake import of the installed shared RE2 library and Debian's installed GoogleTest source. It used Release with `-O1 -DNDEBUG` for the local build. The original CMake project and its CI build settings are preserved.
+
+| Debian VM command | Result |
+| --- | --- |
+| `cmake --build build-local -j 4` and `ctest --test-dir build-local --output-on-failure` | PASS. 28 of 28 tests passed. |
+| `./build-local/elog-demo leader-failure --mode=kill` | PASS. Native checker reported all 74,991 acknowledged records at their expected offsets with zero duplicates. |
+| `./build-local/elog-demo cluster-restart` | PASS. The demo read all 50,000 pre-restart records at their original offsets and reported unchanged consumer checkpoints. The final native checker passed. |
+
 ## Stage 1 — Java protocol adapter
 
 On Windows with Microsoft OpenJDK 21.0.13.1 and Maven 3.9.12, `mvn -B -f workflow-service/pom.xml verify` passed 12 adapter and decoder tests. The native-cluster test is opt-in and was skipped in this Windows run. The decoder fixture was generated from upstream `src/storage/record.cc` and `src/common/crc32.cc` with MSVC.
 
+On the Debian VM with OpenJDK 21.0.13.1 and Maven 3.9.12, `EVENTFLOW_NATIVE_BUILD="$PWD/build-local" mvn -B -f workflow-service/pom.xml -Dtest=NativeBrokerTest test` passed. Twelve native producer keys agreed with the Java partition function. Java published and fetched offsets 0 and 1 on partition 2, and native `elog-admin dump` independently found both records. The test killed broker 3, the active leader. Broker 1 took over, and the Java append and fetch completed 2,300 ms after the kill command returned in this run. The restarted broker rejoined the full ISR.
+
 ## Stage 2 — workflow reducer and REST writes
 
 On the same Windows toolchain, `mvn -B -f workflow-service/pom.xml verify` built the executable Spring Boot JAR and passed 32 tests. The opt-in native-cluster test was skipped in this Windows run. The new tests cover threshold and money boundaries, exact history snapshots, approval and rejection, stale decisions, strict command envelopes, HTTP validation, oversized chunked bodies, committed-append responses, and retry identity.
+
+The [HTTP smoke flow](../README.md#run-the-append-api) passed against the six-process C++ cluster on Debian. The JAR reported both health probes as UP. Both expense submits and the manager approval returned HTTP 202 with their own receipt URLs. Native `elog-admin dump` found exactly three matching command envelopes. The small expense was at partition 1 offset 0. The large expense and its approval were at partition 2 offsets 0 and 1. A separate chunked request over 16 KiB returned 413.
+
+The reducer outcomes are covered by Java tests. Durable case state, receipt lookups, history reads, and replay are the Stage 3 acceptance gate.
