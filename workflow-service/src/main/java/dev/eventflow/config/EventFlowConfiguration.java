@@ -4,10 +4,12 @@ import dev.eventflow.elog.ElogClient;
 import dev.eventflow.elog.ElogProducer;
 import dev.eventflow.elog.Endpoint;
 import dev.eventflow.workflow.CommandCodec;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.boot.autoconfigure.jackson.Jackson2ObjectMapperBuilderCustomizer;
 import org.springframework.boot.autoconfigure.flyway.FlywayMigrationStrategy;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Configuration;
 
 import java.time.Clock;
@@ -16,8 +18,10 @@ import java.time.Clock;
 @EnableConfigurationProperties(EventFlowProperties.class)
 public class EventFlowConfiguration {
     @Bean(destroyMethod = "close")
-    ElogClient elogClient(EventFlowProperties properties) {
-        return new ElogClient(Endpoint.parseSeeds(properties.controllers()));
+    ElogClient elogClient(EventFlowProperties properties, ObjectProvider<MeterRegistry> registries) {
+        var seeds = Endpoint.parseSeeds(properties.controllers());
+        var meters = registries.getIfAvailable();
+        return meters == null ? new ElogClient(seeds) : new ElogClient(seeds, meters);
     }
 
     @Bean

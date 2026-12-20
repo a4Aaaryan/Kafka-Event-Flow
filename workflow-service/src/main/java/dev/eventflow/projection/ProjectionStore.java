@@ -133,16 +133,17 @@ public class ProjectionStore {
     }
 
     private ExpenseCommand decode(int partition, LogRecord record, int partitionCount) {
+        ExpenseCommand command;
         try {
-            var command = commands.decode(record.value());
-            if (!command.caseId().toString().equals(record.key())
-                    || ElogProducer.partitionFor(record.key(), partitionCount) != partition) {
-                throw new IllegalArgumentException("Record key, command case ID and partition disagree");
-            }
-            return command;
+            command = commands.decode(record.value());
         } catch (IllegalArgumentException ex) {
-            throw new ProjectionBlocked("Invalid command at offset " + record.offset() + ": " + ex.getMessage());
+            throw new ProjectionBlocked("Invalid command envelope at offset " + record.offset());
         }
+        if (!command.caseId().toString().equals(record.key())
+                || ElogProducer.partitionFor(record.key(), partitionCount) != partition) {
+            throw new ProjectionBlocked("Record key, command case ID and partition disagree at offset " + record.offset());
+        }
+        return command;
     }
 
     private ApplyResult applyCommand(int partition, long offset, ExpenseCommand command, String hash) {

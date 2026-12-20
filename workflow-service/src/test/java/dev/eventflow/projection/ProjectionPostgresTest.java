@@ -2,6 +2,7 @@ package dev.eventflow.projection;
 
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import dev.eventflow.elog.ElogClient;
 import dev.eventflow.elog.ElogProducer;
 import dev.eventflow.elog.ElogRecordDecoder.LogRecord;
 import dev.eventflow.elog.PartitionReader;
@@ -9,6 +10,7 @@ import dev.eventflow.workflow.CaseState;
 import dev.eventflow.workflow.CommandCodec;
 import dev.eventflow.workflow.ExpenseCommand;
 import dev.eventflow.workflow.ExpenseReducer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -17,16 +19,29 @@ import org.postgresql.ds.PGSimpleDataSource;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.JdbcTransactionManager;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionSystemException;
+import org.springframework.transaction.support.DefaultTransactionStatus;
 
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLTransientConnectionException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static dev.eventflow.projection.ProjectionStore.ApplyResult.*;
 import static org.assertj.core.api.Assertions.*;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @EnabledIfEnvironmentVariable(named = "EVENTFLOW_TEST_JDBC_URL", matches = ".+")
 class ProjectionPostgresTest {
@@ -158,6 +173,78 @@ class ProjectionPostgresTest {
         db.jdbc.update("DELETE FROM projection_checkpoints");
         assertThatExceptionOfType(ProjectionBlocked.class).isThrownBy(() -> db.store.initialize(BOUNDS))
                 .withMessageContaining("empty projection");
+    }
+
+    @Test
+    void workerRecoversFromTransactionCreationAndUnconfirmedCommit() {
+        var db = database();
+        var begins = new AtomicInteger();
+        var commits = new AtomicInteger();
+        var manager = new JdbcTransactionManager(db.jdbc.getDataSource()) {
+            @Override
+            protected void doBegin(Object transaction, TransactionDefinition definition) {
+                if (begins.incrementAndGet() == 2) {
+                    throw new CannotCreateTransactionException("Injected begin failure",
+                            new SQLTransientConnectionException("Disconnected", "08006"));
+                }
+                super.doBegin(transaction, definition);
+            }
+
+            @Override
+            protected void doCommit(DefaultTransactionStatus status) {
+                super.doCommit(status);
+                if (commits.incrementAndGet() == 2) {
+                    throw new TransactionSystemException("Injected lost commit response",
+                            new SQLTransientConnectionException("Disconnected", "08006"));
+                }
+            }
+        };
+        var store = new ProjectionStore(db.jdbc, manager, codec,
+                JsonMapper.builder().addModule(new JavaTimeModule()).build());
+
+        var submission = submission(UUID.randomUUID(), 600_000, NOW);
+        var approval = decision(UUID.randomUUID(), ExpenseCommand.Type.APPROVAL_REQUESTED);
+        var records = List.of(record(0, 1, submission), record(1, 1, approval));
+        var requestedOffsets = new CopyOnWriteArrayList<Long>();
+        var reader = mock(PartitionReader.class);
+        when(reader.partitionCount()).thenReturn(3);
+        when(reader.listOffsets(anyInt())).thenAnswer(call -> workerBounds(call.getArgument(0)));
+        when(reader.fetch(anyInt(), anyLong())).thenAnswer(call -> {
+            int partition = call.getArgument(0);
+            long offset = call.getArgument(1);
+            if (partition != PARTITION) {
+                return new PartitionReader.Batch(workerBounds(partition), List.of());
+            }
+            requestedOffsets.add(offset);
+            return new PartitionReader.Batch(workerBounds(partition), records.subList((int) offset, records.size()));
+        });
+        var client = mock(ElogClient.class);
+        when(client.reader()).thenReturn(reader);
+        var meters = new SimpleMeterRegistry();
+        var worker = new ProjectionWorker(client, store, mock(Flyway.class), meters);
+        worker.start();
+        try {
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+                    assertThat(store.nextOffset(PARTITION)).isEqualTo(2);
+                    assertThat(store.history(CASE)).extracting(ProjectionStore.HistoryEntry::version)
+                            .containsExactly(1, 2, 3);
+                    assertThat(store.receipt(CASE, submission.eventId()).orElseThrow().offset()).isZero();
+                    assertThat(store.receipt(CASE, approval.eventId()).orElseThrow().offset()).isEqualTo(1);
+                    assertThat(requestedOffsets).startsWith(0L, 0L, 1L);
+                    assertThat(worker.isReady()).isTrue();
+                    assertThat(meters.get("eventflow.commands.applied").counter().count()).isEqualTo(1);
+                    assertThat(meters.get("eventflow.commands.duplicates").counter().count()).isZero();
+                    assertThat(meters.get("eventflow.projection.lag")
+                            .tag("partition", Integer.toString(PARTITION)).gauge().value()).isZero();
+            });
+        } finally {
+            worker.stop();
+            meters.close();
+        }
+    }
+
+    private static PartitionReader.Offsets workerBounds(int partition) {
+        return partition == PARTITION ? new PartitionReader.Offsets(0, 2, 2) : new PartitionReader.Offsets(0, 0, 0);
     }
 
     private Database database() {

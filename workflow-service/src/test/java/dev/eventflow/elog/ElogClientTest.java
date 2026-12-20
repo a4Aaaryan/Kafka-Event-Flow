@@ -8,6 +8,7 @@ import io.grpc.Server;
 import io.grpc.Status;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.grpc.stub.StreamObserver;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -77,7 +78,11 @@ class ElogClientTest {
 
                     @Override
                     public void fetch(FetchRequest request, StreamObserver<FetchResponse> response) {
-                        answer(response, ElogClientTest.this.fetch.apply(request));
+                        try {
+                            answer(response, ElogClientTest.this.fetch.apply(request));
+                        } catch (io.grpc.StatusRuntimeException ex) {
+                            response.onError(ex);
+                        }
                     }
 
                     @Override
@@ -202,9 +207,7 @@ class ElogClientTest {
 
     @Test
     void readsOnlyContiguousCommittedRecords() throws IOException {
-        byte[] nativeBytes = ElogRecordDecoderTest.nativeFixture();
-        int endFirst = ByteBuffer.wrap(nativeBytes).order(ByteOrder.LITTLE_ENDIAN).getInt() + 4;
-        ByteString record = ByteString.copyFrom(Arrays.copyOf(nativeBytes, endFirst));
+        ByteString record = firstNativeRecord();
         fetch = request -> FetchResponse.newBuilder().setLeaderEpoch(3).setHighWatermark(8)
                 .setLogEndOffset(9).setRecords(record).build();
         assertThat(client.reader().listOffsets(PARTITION)).isEqualTo(new PartitionReader.Offsets(0, 8, 9));
@@ -228,6 +231,77 @@ class ElogClientTest {
                     assertThat(ex).hasMessageContaining("offset 10").hasMessageContaining("confirmed log bounds");
                 });
         assertThat(metadataCalls).hasValue(2);
+    }
+
+    @Test
+    void transientRpcFailureAfterSuspiciousFetchLeavesPartitionAvailableForRetry() throws IOException {
+        var attempts = new AtomicInteger();
+        fetch = request -> {
+            if (attempts.incrementAndGet() == 1) {
+                return belowWatermark(3, ByteString.EMPTY);
+            }
+            throw Status.UNAVAILABLE.asRuntimeException();
+        };
+        try (var shortBudget = new ElogClient(List.of(server), Clock.systemUTC(),
+                Duration.ofSeconds(3), Duration.ofMillis(500))) {
+            client.reader().listOffsets(PARTITION);
+            shortBudget.reader().listOffsets(PARTITION);
+            assertKind(() -> shortBudget.reader().fetch(PARTITION, 7), UNAVAILABLE);
+            assertThat(attempts.get()).isGreaterThanOrEqualTo(2);
+
+            ByteString record = firstNativeRecord();
+            fetch = request -> belowWatermark(3, record);
+            assertThat(shortBudget.reader().fetch(PARTITION, 7).records())
+                    .extracting(ElogRecordDecoder.LogRecord::offset).containsExactly(7L);
+        }
+    }
+
+    @Test
+    void leaderChangeStartsASeparateEmptyFetchConfirmation() throws IOException {
+        ByteString record = firstNativeRecord();
+        var attempts = new AtomicInteger();
+        fetch = request -> switch (attempts.incrementAndGet()) {
+            case 1, 2 -> belowWatermark(3, ByteString.EMPTY);
+            case 3 -> {
+                epoch.set(4);
+                yield FetchResponse.newBuilder().setCode(Code.NOT_LEADER).build();
+            }
+            case 4 -> belowWatermark(4, ByteString.EMPTY);
+            default -> belowWatermark(4, record);
+        };
+
+        assertThat(client.reader().fetch(PARTITION, 7).records())
+                .extracting(ElogRecordDecoder.LogRecord::offset).containsExactly(7L);
+        assertThat(attempts).hasValue(5);
+        assertThat(metadataCalls).hasValue(2);
+    }
+
+    @Test
+    void countsRetriesAndOnlyConfirmedAppends() {
+        var meters = new SimpleMeterRegistry();
+        try (var instrumented = new ElogClient(List.of(server), meters)) {
+            produce = request -> writes.size() == 1
+                    ? ProduceResponse.newBuilder().setCode(Code.NOT_ENOUGH_REPLICAS).build()
+                    : committed(0, 1);
+            instrumented.producer().publish(CASE_ID, JSON);
+            produce = request -> ProduceResponse.newBuilder().setCode(Code.DUPLICATE_SEQUENCE).build();
+            assertKind(() -> instrumented.producer().publish(CASE_ID, JSON), DELIVERY_UNCERTAIN);
+            assertThat(meters.get("eventflow.commands.published").counter().count()).isEqualTo(1);
+            assertThat(meters.get("eventflow.elog.rpc.retries").counter().count()).isEqualTo(1);
+        } finally {
+            meters.close();
+        }
+    }
+
+    private static ByteString firstNativeRecord() throws IOException {
+        byte[] nativeBytes = ElogRecordDecoderTest.nativeFixture();
+        int endFirst = ByteBuffer.wrap(nativeBytes).order(ByteOrder.LITTLE_ENDIAN).getInt() + 4;
+        return ByteString.copyFrom(Arrays.copyOf(nativeBytes, endFirst));
+    }
+
+    private static FetchResponse belowWatermark(int leaderEpoch, ByteString bytes) {
+        return FetchResponse.newBuilder().setLeaderEpoch(leaderEpoch).setHighWatermark(8)
+                .setLogEndOffset(9).setRecords(bytes).build();
     }
 
     @Test

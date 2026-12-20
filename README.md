@@ -11,7 +11,11 @@ DS course project #28 · Rajai Tarun Kanaiyalal (2025201034), Shubham Kumar Sunn
 
 **Report:** [REPORT.md](REPORT.md) · **Slides:** [presentation.pptx](presentation.pptx) ([PDF](presentation.pdf))
 
-**EventFlow extension:** [Java expense workflow service](workflow-service/README.md), contributed separately by [a4Aaaryan](https://github.com/a4Aaaryan).
+## EventFlow expense workflows
+
+The original team's C++ event log provides replicated storage, partition ordering, and Raft coordination. The separately developed EventFlow extension uses Java 21 and Spring Boot for the REST interface and expense rules, with PostgreSQL for transactional case state, history and command receipts. The service automatically approves small expenses, routes larger ones for a manager decision, and rebuilds its SQL projection by replaying retained commands. Extension contribution by [a4Aaaryan](https://github.com/a4Aaaryan).
+
+[Architecture](workflow-service/docs/architecture.md) · [Local setup and tests](workflow-service/README.md) · [Verification results](workflow-service/docs/test-results.md) · [Local Kubernetes demo](k8s/eventflow/README.md)
 
 ## Highlights
 

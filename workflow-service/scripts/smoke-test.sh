@@ -100,5 +100,17 @@ assert [record["stateAfter"]["status"] for record in records] == ["SUBMITTED", "
 assert records[0]["offset"] == records[1]["offset"], records
 assert records[0]["partition"] == records[2]["partition"], records
 PY
-echo "Smoke passed for auto case $auto_case and manual case $manual_case"
+
+rejected_case=$(uuid)
+rejected_submit=$(uuid)
+rejected_decision=$(uuid)
+post "$base" "$rejected_submit" \
+    "{\"caseId\":\"$rejected_case\",\"actorId\":\"employee-17\",\"amountMinor\":900000,\"currency\":\"INR\",\"description\":\"Equipment\"}" 202
+receipt "$rejected_case" "$rejected_submit" APPLIED "" 2
+post "$base/$rejected_case/decisions" "$rejected_decision" '{"decision":"REJECT","actorId":"manager-2","expectedVersion":2}' 202
+receipt "$rejected_case" "$rejected_decision" APPLIED "" 3
+state "$base/$rejected_case" REJECTED 3 900000
+state "$base/$rejected_case/state?version=2" PENDING_APPROVAL 2 900000
+
+echo "Smoke passed for auto case $auto_case, approved case $manual_case, and rejected case $rejected_case"
 echo "MANUAL_CASE=$manual_case"

@@ -6,6 +6,8 @@ import elog.pb.Elog.Code;
 import elog.pb.Elog.ProduceRequest;
 import elog.pb.Elog.Record;
 import io.grpc.StatusRuntimeException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -21,6 +23,7 @@ import static dev.eventflow.elog.ElogException.Kind.PERMANENT;
 import static dev.eventflow.elog.ElogException.Kind.UNAVAILABLE;
 
 public final class ElogProducer {
+    private static final Logger LOG = LoggerFactory.getLogger(ElogProducer.class);
     private static final int BROKER_TIMEOUT_MS = 1500;
     static final Duration RPC_TIMEOUT = Duration.ofSeconds(2);
 
@@ -31,17 +34,21 @@ public final class ElogProducer {
     private final TopicMetadata metadata;
     private final Clock clock;
     private final Duration deliveryTimeout;
+    private final Runnable published;
+    private final Runnable retried;
     private final ReentrantLock lock = new ReentrantLock(true);
     private final int[] sequences = new int[TopicMetadata.PARTITIONS];
     private long producerId;
 
     ElogProducer(ChannelPool channels, ControllerClient controller, TopicMetadata metadata,
-                 Clock clock, Duration deliveryTimeout) {
+                 Clock clock, Duration deliveryTimeout, Runnable published, Runnable retried) {
         this.channels = channels;
         this.controller = controller;
         this.metadata = metadata;
         this.clock = clock;
         this.deliveryTimeout = deliveryTimeout;
+        this.published = published;
+        this.retried = retried;
     }
 
     public Acknowledgement publish(UUID caseId, byte[] json) {
@@ -54,7 +61,7 @@ public final class ElogProducer {
             throw new IllegalArgumentException("Command is not valid UTF-8");
         }
 
-        var budget = new RetryBudget(deliveryTimeout, RPC_TIMEOUT);
+        var budget = new RetryBudget(deliveryTimeout, RPC_TIMEOUT, retried);
         try {
             if (!lock.tryLock(budget.remainingNanos(), TimeUnit.NANOSECONDS)) {
                 throw new ElogException(UNAVAILABLE, null, "Timed out waiting to publish");
@@ -63,9 +70,16 @@ public final class ElogProducer {
             Thread.currentThread().interrupt();
             throw new ElogException(UNAVAILABLE, null, "Interrupted before publishing");
         }
+        String key = caseId.toString();
+        int partition = partitionFor(key, TopicMetadata.PARTITIONS);
         try {
-            String key = caseId.toString();
-            return publish(partitionFor(key, TopicMetadata.PARTITIONS), key, value, budget);
+            var acknowledgement = publish(partition, key, value, budget);
+            published.run();
+            return acknowledgement;
+        } catch (ElogException ex) {
+            LOG.atWarn().addKeyValue("partition", partition).addKeyValue("kind", ex.kind())
+                    .addKeyValue("code", ex.code()).log("Command append did not receive a committed acknowledgement");
+            throw ex;
         } finally {
             lock.unlock();
         }
@@ -100,7 +114,7 @@ public final class ElogProducer {
                     }
                     throw ex;
                 }
-                budget.pause();
+                budget.retry("produce metadata", lastCode);
                 continue;
             }
 
@@ -108,7 +122,7 @@ public final class ElogProducer {
             if (route.endpoint() == null) {
                 lastCode = Code.LEADER_NOT_AVAILABLE;
                 metadata.invalidate(snapshot);
-                budget.pause();
+                budget.retry("produce routing", lastCode);
                 continue;
             }
             if (request == null) {
@@ -128,10 +142,12 @@ public final class ElogProducer {
             }
 
             var stub = budget.limit(BrokerGrpc.newBlockingStub(channels.channel(route.endpoint())));
+            Object reason;
             try {
                 sent = true;
                 var response = stub.produce(request.toBuilder().setLeaderEpoch(route.epoch()).build());
                 lastCode = response.getCode();
+                reason = lastCode;
                 if (lastCode == Code.OK) {
                     if (response.getBaseOffset() >= 0 && response.getHighWatermark() > response.getBaseOffset()) {
                         return new Acknowledgement(partition, response.getBaseOffset(), response.getHighWatermark());
@@ -152,6 +168,7 @@ public final class ElogProducer {
                     metadata.invalidate(snapshot);
                 }
             } catch (StatusRuntimeException ex) {
+                reason = ex.getStatus().getCode();
                 if (!ElogException.retryable(ex.getStatus().getCode())) {
                     if (ambiguous) {
                         throw uncertain(lastCode);
@@ -161,7 +178,7 @@ public final class ElogProducer {
                 ambiguous = true;
                 metadata.invalidate(snapshot);
             }
-            budget.pause();
+            budget.retry("produce", reason);
         }
         if (sent) {
             throw uncertain(lastCode);

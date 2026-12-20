@@ -1,0 +1,76 @@
+name: EventFlow Java CI
+
+on:
+  push:
+    paths: &eventflow-paths
+      - 'workflow-service/**'
+      - 'proto/**'
+      - 'src/**'
+      - 'tests/**'
+      - 'CMakeLists.txt'
+      - 'docker/**'
+      - 'k8s/**'
+      - '.github/workflows/**'
+  pull_request:
+    paths: *eventflow-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17.12-bookworm
+        env:
+          POSTGRES_DB: eventflow_test
+          POSTGRES_USER: eventflow
+          POSTGRES_PASSWORD: disposable-ci-database
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U eventflow -d eventflow_test"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: workflow-service/pom.xml
+      - name: Verify native record fixture
+        run: |
+          c++ -std=c++17 -Isrc workflow-service/src/test/native/record_fixture.cc \
+            src/storage/record.cc src/common/crc32.cc -o "$RUNNER_TEMP/eventflow-record-fixture"
+          "$RUNNER_TEMP/eventflow-record-fixture" > "$RUNNER_TEMP/native-records.hex"
+          diff -u workflow-service/src/test/resources/fixtures/native-records.hex "$RUNNER_TEMP/native-records.hex"
+      - name: Run Java and PostgreSQL tests
+        env:
+          EVENTFLOW_TEST_JDBC_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports[5432] }}/eventflow_test
+          EVENTFLOW_TEST_DB_USER: eventflow
+          EVENTFLOW_TEST_DB_PASSWORD: disposable-ci-database
+        run: mvn -B -f workflow-service/pom.xml verify
+      - name: Require executed PostgreSQL tests
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as xml
+
+          path = "workflow-service/target/surefire-reports/TEST-dev.eventflow.projection.ProjectionPostgresTest.xml"
+          suite = xml.parse(path).getroot()
+          if int(suite.attrib["tests"]) < 1 or int(suite.attrib["skipped"]) != 0:
+              raise SystemExit("The PostgreSQL integration suite must run without skips")
+          print(f"PostgreSQL tests executed: {suite.attrib['tests']}")
+          PY
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eventflow-test-reports
+          path: workflow-service/target/surefire-reports/
+          if-no-files-found: warn

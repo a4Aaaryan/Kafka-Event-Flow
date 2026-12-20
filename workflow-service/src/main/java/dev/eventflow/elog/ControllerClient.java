@@ -54,10 +54,12 @@ final class ControllerClient {
         Code lastCode = null;
         while (budget.hasTime()) {
             Endpoint hint = null;
+            Object reason;
             try {
                 var stub = budget.limit(ControllerGrpc.newBlockingStub(channels.channel(endpoint)));
                 T response = rpc.apply(stub);
                 lastCode = codeOf.apply(response);
+                reason = lastCode;
                 if (lastCode == Code.OK) {
                     preferred.set(endpoint);
                     return response;
@@ -68,6 +70,7 @@ final class ControllerClient {
                     throw new ElogException(PERMANENT, lastCode, "Controller rejected request: " + lastCode);
                 }
             } catch (StatusRuntimeException ex) {
+                reason = ex.getStatus().getCode();
                 if (!ElogException.retryable(ex.getStatus().getCode())) {
                     throw new ElogException(PERMANENT, null, "Controller transport: " + ex.getStatus().getCode());
                 }
@@ -77,7 +80,7 @@ final class ControllerClient {
             } else {
                 endpoint = seeds.get(seedIndex++ % seeds.size());
             }
-            budget.pause();
+            budget.retry("controller", reason);
         }
         throw new ElogException(UNAVAILABLE, lastCode, "Controller retry budget exhausted");
     }

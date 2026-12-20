@@ -40,4 +40,8 @@ management:
   endpoints:
     web:
       exposure:
-        include: health
+        include: health,metrics
+logging:
+  structured:
+    format:
+      console: logstash

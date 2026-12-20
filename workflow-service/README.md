@@ -154,3 +154,23 @@ Once `curl -f http://127.0.0.1:8080/actuator/health/readiness` succeeds, run `ba
 Use `compose logs topic-init workflow postgres` to trace startup failures. `compose down` stops the local services and keeps their volumes. Adding `-v` destroys both the event log and the database.
 
 For Kubernetes, use the [Kind setup and recovery demo](../k8s/eventflow/README.md).
+
+## Inspect local metrics
+
+Use the standard Actuator endpoint on the local HTTP listener or the Kind port-forward.
+
+```sh
+curl -fsS http://127.0.0.1:8080/actuator/metrics
+curl -fsS http://127.0.0.1:8080/actuator/metrics/eventflow.commands.published
+curl -fsS 'http://127.0.0.1:8080/actuator/metrics/eventflow.projection.lag?tag=partition:0'
+curl -fsS 'http://127.0.0.1:8080/actuator/metrics/eventflow.projection.observation.available?tag=partition:0'
+curl -fsS 'http://127.0.0.1:8080/actuator/metrics/eventflow.projection.last.observation.timestamp?tag=partition:0'
+```
+
+`eventflow.commands.published` counts confirmed broker appends. `eventflow.commands.applied`, `eventflow.commands.rejected`, `eventflow.commands.duplicates`, and `eventflow.commands.conflicts` count confirmed SQL outcomes. An applied manager rejection is an accepted workflow transition. A rejected command failed a workflow rule. An uncertain SQL completion can leave the counter short even when the durable receipt exists. `eventflow.elog.rpc.retries` counts retry attempts within the existing request budgets, including controller and routing retries. Counters restart with the process.
+
+Select a partition when querying lag. Lag is the last observed committed high watermark minus the durable next offset. A successful observation survives as a Unix timestamp. The availability gauge becomes 0 after a failed poll, after 15 seconds without a successful observation, or while a checkpoint is ahead of the observed high watermark. Lag is non-numeric in those cases. A fresh lag of zero means the worker has caught up to that observation.
+
+Use the readiness probe to check database access and projector state. Liveness reports the application process independently of downstream availability. The application emits structured JSON logs. Set `LOGGING_LEVEL_DEV_EVENTFLOW=DEBUG` during local debugging to include per-command projection outcomes and retry details. Logs use partition and offset for correlation.
+
+The [Java CI workflow](../.github/workflows/eventflow-ci.yml) runs Maven with PostgreSQL, checks that the SQL tests ran, and regenerates the native decoder fixture. The [verification report](docs/test-results.md) records the native and deployment runs.

@@ -26,12 +26,14 @@ public final class PartitionReader {
     private final ChannelPool channels;
     private final TopicMetadata metadata;
     private final Duration readTimeout;
+    private final Runnable retried;
     private final ElogRecordDecoder decoder = new ElogRecordDecoder();
 
-    PartitionReader(ChannelPool channels, TopicMetadata metadata, Duration readTimeout) {
+    PartitionReader(ChannelPool channels, TopicMetadata metadata, Duration readTimeout, Runnable retried) {
         this.channels = channels;
         this.metadata = metadata;
         this.readTimeout = readTimeout;
+        this.retried = retried;
     }
 
     public int partitionCount() {
@@ -54,9 +56,10 @@ public final class PartitionReader {
             throw new IllegalArgumentException("Partition outside the workflow topic");
         }
 
-        var budget = new RetryBudget(readTimeout, ElogProducer.RPC_TIMEOUT);
+        var budget = new RetryBudget(readTimeout, ElogProducer.RPC_TIMEOUT, retried);
         Code lastCode = null;
         boolean checkRange = false;
+        TopicMetadata.Route emptyLeader = null;
         int emptyBeforeHighWatermark = 0;
         while (budget.hasTime()) {
             TopicMetadata.Snapshot snapshot;
@@ -66,20 +69,25 @@ public final class PartitionReader {
                 if (ex.kind() != UNAVAILABLE) {
                     throw ex;
                 }
+                emptyBeforeHighWatermark = 0;
+                emptyLeader = null;
                 lastCode = ex.code();
-                budget.pause();
+                budget.retry("read metadata", lastCode);
                 continue;
             }
 
             var route = snapshot.routes().get(partition);
             if (route.endpoint() == null) {
+                emptyBeforeHighWatermark = 0;
+                emptyLeader = null;
                 lastCode = Code.LEADER_NOT_AVAILABLE;
                 metadata.invalidate(snapshot);
-                budget.pause();
+                budget.retry("read routing", lastCode);
                 continue;
             }
 
             var stub = BrokerGrpc.newBlockingStub(channels.channel(route.endpoint()));
+            Object reason;
             try {
                 if (offset == null || checkRange) {
                     var listed = budget.limit(stub).listOffsets(ListOffsetsRequest.newBuilder()
@@ -115,10 +123,18 @@ public final class PartitionReader {
                         if (!records.isEmpty() || offset == offsets.highWatermark()) {
                             return new Batch(offsets, records);
                         }
-                        if (offset < offsets.highWatermark() && ++emptyBeforeHighWatermark >= 3) {
-                            throw blocked(partition, offset, "Repeated empty fetch below the committed high watermark");
+                        if (offset < offsets.highWatermark()) {
+                            emptyBeforeHighWatermark = route.equals(emptyLeader) ? emptyBeforeHighWatermark + 1 : 1;
+                            emptyLeader = route;
+                            if (emptyBeforeHighWatermark >= 3) {
+                                throw blocked(partition, offset, "Repeated empty fetch below the committed high watermark");
+                            }
+                        } else {
+                            emptyBeforeHighWatermark = 0;
+                            emptyLeader = null;
                         }
-                        budget.pause();
+                        budget.retry("fetch", offset < offsets.highWatermark()
+                                ? "empty below high watermark" : "offset ahead of high watermark");
                         continue;
                     }
                     if (lastCode == Code.OK) {
@@ -135,16 +151,17 @@ public final class PartitionReader {
                 if (ElogException.refreshMetadata(lastCode)) {
                     metadata.invalidate(snapshot);
                 }
+                reason = lastCode;
             } catch (StatusRuntimeException ex) {
+                reason = ex.getStatus().getCode();
                 if (!ElogException.retryable(ex.getStatus().getCode())) {
                     throw new ElogException(PERMANENT, null, "Broker transport: " + ex.getStatus().getCode());
                 }
                 metadata.invalidate(snapshot);
             }
-            budget.pause();
-        }
-        if (emptyBeforeHighWatermark > 0) {
-            throw blocked(partition, offset, "Empty fetch below the committed high watermark");
+            emptyBeforeHighWatermark = 0;
+            emptyLeader = null;
+            budget.retry("read", reason);
         }
         throw new ElogException(UNAVAILABLE, lastCode, "Read budget exhausted for partition " + partition);
     }
